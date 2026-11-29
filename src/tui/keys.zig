@@ -5,6 +5,8 @@ pub const Key = union(enum) {
     char: u8,
     up,
     down,
+    shift_up,
+    shift_down,
     left,
     right,
     page_up,
@@ -48,14 +50,22 @@ pub const Iterator = struct {
         it.i += 1;
         var param: u32 = 0;
         while (it.i < buf.len and isDigit(buf[it.i])) : (it.i += 1) param = param *| 10 +| (buf[it.i] - '0');
-        // Modifier parameters (";5") don't change the key here.
-        while (it.i < buf.len and (buf[it.i] == ';' or isDigit(buf[it.i]))) it.i += 1;
+        // A modifier ("1;5") changes nothing but Shift on Up/Down.
+        var modifier: u32 = 0;
+        if (it.i < buf.len and buf[it.i] == ';') {
+            it.i += 1;
+            while (it.i < buf.len and isDigit(buf[it.i])) : (it.i += 1) modifier = modifier *| 10 +| (buf[it.i] - '0');
+        }
         if (it.i >= buf.len) return .esc;
         const final = buf[it.i];
         it.i += 1;
+        const shift = modifier == 2;
         return switch (final) {
-            'A' => .up,
-            'B' => .down,
+            'A' => if (shift) .shift_up else .up,
+            'B' => if (shift) .shift_down else .down,
+            // rxvt's Shift+Up/Down.
+            'a' => .shift_up,
+            'b' => .shift_down,
             'C' => .right,
             'D' => .left,
             'H' => .home,
@@ -74,8 +84,8 @@ pub const Iterator = struct {
 };
 
 test Iterator {
-    var it: Iterator = .{ .buf = "j\x1b[A\x1b[6~\x1b\r\x1b[Z\x1b[1;5B" };
-    const want = [_]Key{ .{ .char = 'j' }, .up, .page_down, .esc, .enter, .backtab, .down };
+    var it: Iterator = .{ .buf = "j\x1b[A\x1b[6~\x1b\r\x1b[Z\x1b[1;5B\x1b[1;2A\x1b[1;2B\x1b[b" };
+    const want = [_]Key{ .{ .char = 'j' }, .up, .page_down, .esc, .enter, .backtab, .down, .shift_up, .shift_down, .shift_down };
     for (want) |k| try std.testing.expectEqual(k, it.next().?);
     try std.testing.expectEqual(null, it.next());
 }

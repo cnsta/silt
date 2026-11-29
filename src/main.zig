@@ -28,6 +28,7 @@ test {
     _ = @import("ui.zig");
     _ = @import("tui/keys.zig");
     _ = @import("tui/App.zig");
+    _ = @import("tui/yank.zig");
 }
 
 const usage =
@@ -109,6 +110,8 @@ pub fn main(init: process.Init) !void {
 
     c.tzset();
 
+    // A big journal takes a while: say so on the terminal, never in a pipe. One
+    // spinner from here until the boot is loaded, cleared before any output.
     var sink_ctx: u8 = 0;
     var progress: Progress = .init(.{ .ctx = &sink_ctx, .show = showStderr });
     const stderr_tty = Io.File.stderr().isTty(io) catch false;

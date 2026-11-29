@@ -13,6 +13,7 @@ const pstore = @import("../pstore.zig");
 const ui = @import("../ui.zig");
 const Term = @import("Term.zig");
 const keys = @import("keys.zig");
+const yank = @import("yank.zig");
 
 const color = ui.color;
 const Key = keys.Key;
@@ -58,6 +59,8 @@ typing: bool = false,
 only_new: bool = false,
 /// Indices into the current view's items that match `search` and `only_new`.
 visible: std.ArrayList(u32) = .empty,
+marks: std.EnumArray(View, std.DynamicBitSetUnmanaged) = .initFill(.{}),
+anchor: ?usize = null,
 /// `center` indexes the model's entries, `top` the context window.
 detail: struct { center: usize = 0, top: usize = 0, group: ?dedup.Group = null } = .{},
 /// The entries around the detail view's one, read from the journal on demand
@@ -67,6 +70,7 @@ context_arena: std.heap.ArenaAllocator,
 picker: Cursor = .{},
 /// One-shot footer message, e.g. a failed boot load.
 status: []const u8 = "",
+status_buf: [64]u8 = undefined,
 size: Term.Size = .{ .rows = 24, .cols = 80 },
 
 pub fn init(gpa: Allocator, term: Term, journal: Journal, cache: ?Cache, boots: []const Journal.Boot, model: Model, options: Model.Options, store: pstore.Status) App {
@@ -87,6 +91,7 @@ pub fn init(gpa: Allocator, term: Term, journal: Journal, cache: ?Cache, boots: 
 pub fn deinit(self: *App) void {
     self.search.deinit(self.gpa);
     self.visible.deinit(self.gpa);
+    for (&self.marks.values) |*m| m.deinit(self.gpa);
     self.frame.deinit();
     self.context_arena.deinit();
     self.model.deinit();
@@ -158,6 +163,8 @@ fn matches(self: *const App, view: View, i: usize) bool {
 }
 
 fn refilter(self: *App) !void {
+    const marks = self.marks.getPtr(self.view);
+    if (marks.bit_length != self.itemCount(self.view)) try marks.resize(self.gpa, self.itemCount(self.view), false);
     self.visible.clearRetainingCapacity();
     for (0..self.itemCount(self.view)) |i| {
         if (self.matches(self.view, i)) try self.visible.append(self.gpa, @intCast(i));
@@ -201,9 +208,18 @@ fn handleMain(self: *App, k: Key) !bool {
     }
 
     const page = self.listRows();
+    const extends = switch (k) {
+        .shift_up, .shift_down => true,
+        .char => |c| c == 'x',
+        else => false,
+    };
+    if (!extends) self.commitRange();
     switch (k) {
         .char => |c| switch (c) {
             'q' => return true,
+            ' ' => if (self.cursorItem()) |i| self.marks.getPtr(self.view).toggle(i),
+            'x' => if (self.anchor == null) self.extend(0) else self.extend(1),
+            'y' => try self.yankSelection(),
             '1'...'4' => try self.setView(@fromBackingInt(@intCast(c - '1'))),
             'l' => try self.cycleView(1),
             'h' => try self.cycleView(-1),
@@ -239,6 +255,8 @@ fn handleMain(self: *App, k: Key) !bool {
         .backtab, .left => try self.cycleView(-1),
         .down => self.move(1),
         .up => self.move(-1),
+        .shift_down => self.extend(1),
+        .shift_up => self.extend(-1),
         .page_down => self.move(@intCast(page)),
         .page_up => self.move(-@as(i32, @intCast(page))),
         .ctrl_d => self.move(@intCast(page / 2)),
@@ -246,7 +264,9 @@ fn handleMain(self: *App, k: Key) !bool {
         .home => self.move(-std.math.maxInt(i32)),
         .end => self.move(std.math.maxInt(i32)),
         .enter => self.openDetail(),
-        .esc => {
+        .esc => if (self.marks.get(self.view).count() > 0) {
+            self.marks.getPtr(self.view).unsetAll();
+        } else {
             self.search.clearRetainingCapacity();
             try self.refilter();
         },
@@ -271,6 +291,7 @@ fn handleDetail(self: *App, k: Key) void {
             'k' => -1,
             'g' => return self.jumpContext(.head),
             'G' => return self.jumpContext(.tail),
+            'y' => return self.copy(&.{self.detail.center}, &.{self.detail.group}),
             else => return,
         },
         .left => {
@@ -371,6 +392,84 @@ fn move(self: *App, delta: i32) void {
     cur.sel = @intCast(std.math.clamp(@as(i64, @intCast(cur.sel)) + delta, 0, len - 1));
 }
 
+/// Moves the cursor, extending the `x`/Shift range (started at the cursor).
+fn extend(self: *App, delta: i32) void {
+    if (self.view == .summary or self.visible.items.len == 0) return;
+    if (self.anchor == null) self.anchor = self.cursors.get(self.view).sel;
+    self.move(delta);
+}
+
+/// Turns the `x`/Shift range into marks.
+fn commitRange(self: *App) void {
+    const anchor = self.anchor orelse return;
+    self.anchor = null;
+    const sel = self.cursors.get(self.view).sel;
+    const marks = self.marks.getPtr(self.view);
+    for (self.visible.items[@min(anchor, sel) .. @max(anchor, sel) + 1]) |i| marks.set(i);
+}
+
+/// The item under the cursor.
+fn cursorItem(self: *const App) ?u32 {
+    if (self.view == .summary or self.visible.items.len == 0) return null;
+    return self.visible.items[self.cursors.get(self.view).sel];
+}
+
+/// Whether row `idx` of `visible` is selected.
+fn selected(self: *const App, idx: usize) bool {
+    if (self.anchor) |a| {
+        const sel = self.cursors.get(self.view).sel;
+        if (idx >= @min(a, sel) and idx <= @max(a, sel)) return true;
+    }
+    return self.marks.get(self.view).isSet(self.visible.items[idx]);
+}
+
+/// Marks plus the unmarked part of the range.
+fn selectionCount(self: *const App) usize {
+    const marks = self.marks.get(self.view);
+    var n = marks.count();
+    if (self.anchor) |a| {
+        const sel = self.cursors.get(self.view).sel;
+        for (self.visible.items[@min(a, sel) .. @max(a, sel) + 1]) |i| n += @intFromBool(!marks.isSet(i));
+    }
+    return n;
+}
+
+/// Yanks the marked items, or the one under the cursor, and unmarks them.
+fn yankSelection(self: *App) !void {
+    const marks = self.marks.getPtr(self.view);
+    var items: std.ArrayList(u32) = .empty;
+    defer items.deinit(self.gpa);
+    var it = marks.iterator(.{});
+    while (it.next()) |i| try items.append(self.gpa, @intCast(i));
+    if (items.items.len == 0) try items.append(self.gpa, self.cursorItem() orelse return);
+    const entries = try self.gpa.alloc(usize, items.items.len);
+    defer self.gpa.free(entries);
+    const groups = try self.gpa.alloc(?dedup.Group, items.items.len);
+    defer self.gpa.free(groups);
+    for (items.items, entries, groups) |i, *e, *g| {
+        e.* = self.itemEntry(self.view, i);
+        g.* = self.itemGroup(self.view, i);
+    }
+    self.copy(entries, groups);
+    marks.unsetAll();
+}
+
+/// Puts model entries (with their groups, if any) on the clipboard.
+fn copy(self: *App, entries: []const usize, groups: []const ?dedup.Group) void {
+    var text: Writer.Allocating = .init(self.gpa);
+    defer text.deinit();
+    var seq: Writer.Allocating = .init(self.gpa);
+    defer seq.deinit();
+    for (entries, groups) |e, g| yank.entry(&text.writer, &self.model.entries[e], g) catch return self.oom();
+    yank.osc52(&seq.writer, text.written()) catch return self.oom();
+    self.term.write(seq.written());
+    self.status = std.fmt.bufPrint(&self.status_buf, "yanked {d} {s}", .{ entries.len, if (entries.len == 1) "entry" else "entries" }) catch unreachable;
+}
+
+fn oom(self: *App) void {
+    self.status = "out of memory";
+}
+
 fn openDetail(self: *App) void {
     if (self.view == .summary or self.visible.items.len == 0) return;
     const i = self.visible.items[self.cursors.get(self.view).sel];
@@ -397,6 +496,8 @@ fn reload(self: *App, index: usize) bool {
     self.model.deinit();
     self.model = m;
     self.cursors = .initFill(.{});
+    self.anchor = null;
+    for (&self.marks.values) |*marks| marks.unsetAll();
     if (m.compared == 0) self.only_new = false;
     self.refilter() catch {};
     return true;
@@ -557,6 +658,7 @@ fn drawList(self: *App) !void {
         if (idx >= len) continue;
         const i = self.visible.items[idx];
         if (idx == cur.sel) try l.bg(color.base02);
+        l.marked = self.selected(idx);
         if (self.itemGroup(self.view, i)) |g| {
             try ui.groupRow(l, &self.model, g);
         } else {
@@ -715,11 +817,16 @@ fn drawFooter(self: *App) !void {
     } else if (self.status.len > 0) {
         try l.fg(color.yellow);
         try l.text(self.status);
+    } else if (self.mode == .main and self.selectionCount() > 0) {
+        try l.fg(color.blue);
+        try l.print("{d} selected", .{self.selectionCount()});
+        try l.fg(color.base01);
+        try l.text("   y yank · space toggle · esc clear");
     } else {
         try l.fg(color.base01);
         try l.text(switch (self.mode) {
-            .main => "tab views · j/k move · enter details · / search · + new only · b boots · n noise · q quit",
-            .detail => "j/k scroll · esc back",
+            .main => "tab views · j/k move · enter details · x/space select · y yank · / search · + new only · b boots · n noise · q quit",
+            .detail => "j/k scroll · y yank · esc back",
             .boots => "j/k move · enter open · esc back",
         });
         if (self.mode == .main and self.view != .summary and self.visible.items.len > 0) {

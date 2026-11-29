@@ -19,6 +19,17 @@ pub fn clock(w: *Writer, usec: u64) Writer.Error!void {
     try w.print("{d:0>2}:{d:0>2}:{d:0>2}", .{ @as(u32, @intCast(tm.tm_hour)), @as(u32, @intCast(tm.tm_min)), @as(u32, @intCast(tm.tm_sec)) });
 }
 
+/// "2026-10-23 19:45:23"
+pub fn stamp(w: *Writer, usec: u64) Writer.Error!void {
+    const tm = local(usec);
+    try w.print("{d}-{d:0>2}-{d:0>2} ", .{
+        @as(u32, @intCast(tm.tm_year + 1900)),
+        @as(u32, @intCast(tm.tm_mon + 1)),
+        @as(u32, @intCast(tm.tm_mday)),
+    });
+    try clock(w, usec);
+}
+
 /// "Fri 2026-10-23 19:45"
 pub fn date(w: *Writer, usec: u64) Writer.Error!void {
     const tm = local(usec);

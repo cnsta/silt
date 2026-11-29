@@ -29,6 +29,12 @@ Keys: `tab`/`1`–`4` views, `j`/`k` move, `enter` details with surrounding line
 (`g`/`G` jump to the boot's start/end), `/` search, `+` new only, `b` pick a
 boot, `n` toggle noise, `q` quit.
 
+Copying: `y` copies the selected lines, or the one under the cursor, to the
+clipboard as `date time ident (unit): message` (whole message). `x` selects the
+line and extends downwards (Shift+↑/↓ too), `space` toggles single lines, `esc`
+clears. The copy goes through the terminal (OSC 52), so it works over ssh; tmux
+needs `set-clipboard on`.
+
 Reading the system journal needs the `systemd-journal` or `wheel` group.
 
 Big journals stay fast: silt reads only the warnings, kernel lines and catalog

@@ -61,6 +61,7 @@ pub const Line = struct {
     colored: bool,
     used: usize = 0,
     background: ?u24 = null,
+    marked: bool = false,
 
     pub fn fg(l: *Line, rgb: u24) Writer.Error!void {
         if (l.colored) try l.w.print("\x1b[38;2;{d};{d};{d}m", .{ rgb >> 16, (rgb >> 8) & 0xff, rgb & 0xff });
@@ -276,9 +277,16 @@ pub const ident_width = 18;
 
 /// "  19:01:02 + gpu       kernel            amdgpu: ring gfx timeout  ×3"
 /// The "+" marks a group the earlier boots didn't have.
+/// The two columns a row starts with.
+fn indent(l: *Line) Writer.Error!void {
+    if (!l.marked) return l.text("  ");
+    try l.fg(color.blue);
+    try l.text("▌ ");
+}
+
 pub fn groupRow(l: *Line, m: *const Model, g: dedup.Group) Writer.Error!void {
     const e = &m.entries[g.first];
-    try l.text("  ");
+    try indent(l);
     try l.fg(color.base01);
     try l.clock(e.usec);
     if (g.new) {
@@ -305,7 +313,7 @@ pub fn groupRow(l: *Line, m: *const Model, g: dedup.Group) Writer.Error!void {
 
 /// "  19:44:30 ● systemd           Stopping ...", colored by priority.
 pub fn entryRow(l: *Line, e: *const Entry, cat: Category) Writer.Error!void {
-    try l.text("  ");
+    try indent(l);
     try l.fg(color.base01);
     try l.clock(e.usec);
     if (cat != .none) {
