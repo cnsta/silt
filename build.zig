@@ -18,6 +18,9 @@ pub fn build(b: *std.Build) void {
         c.step.dependOn(&fail.step);
     }
 
+    const options = b.addOptions();
+    options.addOption([]const u8, "version", @import("build.zig.zon").version);
+
     const exe = b.addExecutable(.{
         .name = "silt",
         .root_module = b.createModule(.{
@@ -27,6 +30,7 @@ pub fn build(b: *std.Build) void {
             .link_libc = true,
             .imports = &.{
                 .{ .name = "c", .module = c.createModule() },
+                .{ .name = "build_options", .module = options.createModule() },
             },
         }),
     });

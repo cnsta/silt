@@ -4,6 +4,7 @@
   zig,
   systemdLibs,
   pkg-config,
+  installShellFiles,
 }:
 stdenv.mkDerivation (finalAttrs: {
   pname = "silt";
@@ -22,12 +23,14 @@ stdenv.mkDerivation (finalAttrs: {
       ../../../build.zig
       ../../../build.zig.zon
       ../../../src
+      ../../../contrib
     ];
   };
 
   nativeBuildInputs = [
     zig
     pkg-config
+    installShellFiles
   ];
 
   buildInputs = [systemdLibs];
@@ -37,6 +40,13 @@ stdenv.mkDerivation (finalAttrs: {
   doCheck = true;
 
   zigCheckFlags = finalAttrs.zigBuildFlags;
+
+  postInstall = ''
+    installShellCompletion --cmd silt \
+      --bash contrib/completion/silt.bash \
+      --fish contrib/completion/silt.fish \
+      --zsh contrib/completion/silt.zsh
+  '';
 
   meta = {
     description = "Shows what the previous boot left behind: how it ended and its notable journal events";
