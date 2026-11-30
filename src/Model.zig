@@ -34,6 +34,9 @@ notable: []dedup.Group,
 all: []dedup.Group,
 /// Index of the first entry in the last `tail_usec` (at most `tail_max`).
 tail: usize,
+/// Per Last tab entry (`entries[tail..]`): new the way a group is, i.e. it has
+/// a category and nothing like it was logged in the `compared` earlier boots.
+tail_new: []bool,
 end: ending.Ending,
 /// Entries per category, after noise filtering. Exact, unlike `entries`.
 counts: std.EnumArray(Category, u32),
@@ -150,6 +153,10 @@ pub fn load(gpa: Allocator, journal: Journal, cache: ?Cache, progress: ?*Progres
         }
         for (b.all.groups.items) |*g| g.new = !known.contains(g.key);
     }
+    const tail_new = try a.alloc(bool, b.entries.items.len - tail_start);
+    for (tail_new, b.entries.items[tail_start..], b.cats.items[tail_start..]) |*new, *e, cat| {
+        new.* = compared > 0 and cat != .none and !known.contains(dedup.key(e));
+    }
 
     return .{
         .arena = arena,
@@ -161,6 +168,7 @@ pub fn load(gpa: Allocator, journal: Journal, cache: ?Cache, progress: ?*Progres
         .notable = b.notable.groups.items,
         .all = b.all.groups.items,
         .tail = tail_start,
+        .tail_new = tail_new,
         .end = b.ending.finish(index == last),
         .counts = b.counts,
         .compared = compared,

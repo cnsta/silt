@@ -163,6 +163,7 @@ fn itemGroup(self: *const App, view: View, i: usize) ?dedup.Group {
 fn matches(self: *const App, view: View, i: usize) bool {
     if (self.only_new) {
         if (self.itemGroup(view, i)) |g| if (!g.new) return false;
+        if (view == .last and !self.model.tail_new[i]) return false;
     }
     const q = self.search.items;
     if (q.len == 0) return true;
@@ -251,7 +252,8 @@ fn handleMain(self: *App, k: Key) !bool {
                     self.status = "no earlier boots to compare with";
                 } else {
                     self.only_new = !self.only_new;
-                    if (self.only_new and self.view != .all) self.view = .notable;
+                    // Summary has no list to filter.
+                    if (self.only_new and self.view == .summary) self.view = .notable;
                     try self.refilter();
                 }
             },
@@ -622,7 +624,7 @@ fn drawHeader(self: *App) !void {
     // "● " + label + " " in columns ("●" is one).
     const badge = label.len + 3;
     try l.padTo(self.size.cols -| badge);
-    try l.fg(if (kind == .running) color.blue else if (kind.clean()) color.green else color.red);
+    try l.fg(color.end(kind));
     try l.bold();
     try l.text("● ");
     try l.text(label);
@@ -719,7 +721,7 @@ fn drawList(self: *App) !void {
             try l.print("no matches for \"{s}\"", .{self.search.items});
         } else if (self.only_new and self.itemCount(self.view) > 0) {
             try l.fg(color.green);
-            try l.text("nothing new in this boot");
+            try l.text(if (self.view == .last) "nothing new in the last 60 s" else "nothing new in this boot");
         } else {
             try l.fg(color.green);
             try l.text(if (self.view == .notable) "nothing notable in this boot" else "nothing here");
@@ -859,10 +861,10 @@ fn drawBoots(self: *App) !void {
         try l.span(boot.last -| boot.first);
         try l.padTo(start + 9);
         if (index == n - 1) {
-            try l.fg(color.blue);
+            try l.fg(color.end(.running));
             try l.text("running");
         } else if (boot.clean) {
-            try l.fg(color.green);
+            try l.fg(color.end(.shutdown));
             try l.text("clean");
         } else {
             try l.fg(color.red);

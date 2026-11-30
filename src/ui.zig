@@ -6,6 +6,7 @@ const Entry = @import("Entry.zig");
 const Model = @import("Model.zig");
 pub const Category = @import("classify.zig").Category;
 const dedup = @import("dedup.zig");
+const ending = @import("ending.zig");
 const pstore = @import("pstore.zig");
 const timefmt = @import("timefmt.zig");
 
@@ -30,22 +31,25 @@ pub const color = struct {
 
     pub fn of(cat: Category) u24 {
         return switch (cat) {
-            .kernel => red,
-            .hardware => magenta,
+            .kernel => magenta,
+            .hardware => violet,
             .oom => orange,
-            .crash => violet,
-            .gpu => yellow,
+            .crash => red,
+            .gpu => cyan,
             .unit => blue,
-            .err => cyan,
-            .warn => base00,
+            .err => red,
+            .warn => yellow,
             .none => base0,
         };
     }
 
+    pub fn end(kind: ending.Kind) u24 {
+        return if (kind == .running) green else if (kind.clean()) base0 else red;
+    }
+
     pub fn priority(p: u3) u24 {
         return switch (p) {
-            0...2 => red,
-            3 => orange,
+            0...3 => red,
             4 => yellow,
             5 => base1,
             6 => base0,
@@ -360,7 +364,7 @@ pub fn summary(rows: *Rows, m: *const Model, store: pstore.Status, latest: bool)
 
     l = try rows.next() orelse return;
     try key(l, "ended");
-    try l.fg(if (kind == .running) color.blue else if (kind.clean()) color.green else color.red);
+    try l.fg(color.end(kind));
     try l.bold();
     try l.text("● ");
     try l.text(kind.label());
