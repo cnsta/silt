@@ -113,6 +113,67 @@ pub fn filter(self: Journal, boot: [32]u8, scope: Scope) Error!void {
     }
 }
 
+/// What a context window shows of its boot.
+pub const Source = union(enum) {
+    all,
+    /// `_TRANSPORT=kernel`, like `journalctl -k`.
+    kernel,
+    /// A system unit's own output plus what others (systemd, coredumps) log
+    /// about it, like `journalctl -u`.
+    unit: []const u8,
+    user_unit: []const u8,
+    /// A program outside any unit, by name.
+    ident: []const u8,
+
+    /// The narrowest source `e` belongs to; `.all` if it names none. `e`
+    /// matches the filter of its own source, so a window can open at it.
+    pub fn of(e: *const Entry) Source {
+        if (e.kernel) return .kernel;
+        if (e.unit.len > 0) return if (e.user_unit) .{ .user_unit = e.unit } else .{ .unit = e.unit };
+        if (e.ident.len > 0) return .{ .ident = e.ident };
+        return .all;
+    }
+
+    pub fn label(s: Source) []const u8 {
+        return switch (s) {
+            .all => "all",
+            .kernel => "kernel",
+            .unit, .user_unit, .ident => |name| name,
+        };
+    }
+
+    /// The fields any of which may hold the name (`Entry.unit` and
+    /// `Entry.ident` each come from one of them).
+    fn fields(s: Source) []const []const u8 {
+        return switch (s) {
+            .all, .kernel => &.{},
+            .unit => &.{ "_SYSTEMD_UNIT", "UNIT", "COREDUMP_UNIT" },
+            .user_unit => &.{ "_SYSTEMD_USER_UNIT", "USER_UNIT", "COREDUMP_USER_UNIT" },
+            .ident => &.{ "SYSLOG_IDENTIFIER", "_COMM" },
+        };
+    }
+};
+
+/// Limits reading to `boot` and `source` until the next `filter` or `unfilter`.
+/// `arena` holds the match strings until then.
+pub fn filterSource(self: Journal, arena: Allocator, boot: [32]u8, source: Source) Error!void {
+    self.unfilter();
+    try self.matchBoot(boot);
+    switch (source) {
+        .all => {},
+        .kernel => try self.match("_TRANSPORT=kernel"),
+        .unit, .user_unit, .ident => |name| for (source.fields(), 0..) |f, i| {
+            // (boot AND field1=name) OR (boot AND field2=name) ...
+            if (i > 0) {
+                if (c.sd_journal_add_disjunction(self.j) < 0) return error.JournalRead;
+                try self.matchBoot(boot);
+            }
+            const m = try mem.concat(arena, u8, &.{ f, "=", name });
+            if (c.sd_journal_add_match(self.j, m.ptr, m.len) < 0) return error.JournalRead;
+        },
+    }
+}
+
 pub fn unfilter(self: Journal) void {
     c.sd_journal_flush_matches(self.j);
 }
@@ -222,9 +283,10 @@ pub const Window = struct {
     at_tail: bool,
 };
 
-/// Up to `span` entries of `boot` on each side of `pos`, oldest first.
-pub fn around(self: Journal, arena: Allocator, boot: [32]u8, pos: Position, span: usize) Error!Window {
-    try self.filter(boot, .all);
+/// Up to `span` entries of `boot` and `source` on each side of `pos`, oldest
+/// first.
+pub fn around(self: Journal, arena: Allocator, boot: [32]u8, source: Source, pos: Position, span: usize) Error!Window {
+    try self.filterSource(arena, boot, source);
     defer self.unfilter();
 
     try self.seek(pos);

@@ -58,8 +58,7 @@ only_new: bool = false,
 visible: std.ArrayList(u32) = .empty,
 marks: std.EnumArray(View, std.DynamicBitSetUnmanaged) = .initFill(.{}),
 anchor: ?usize = null,
-/// `center` indexes the model's entries, `top` the context window.
-detail: struct { center: usize = 0, top: usize = 0, group: ?dedup.Group = null } = .{},
+detail: struct { center: usize = 0, top: usize = 0, group: ?dedup.Group = null, all: bool = false } = .{},
 /// The entries around the detail view's one, read from the journal on demand
 /// (the model holds only a fraction of the boot).
 context: Context = .{},
@@ -307,6 +306,7 @@ fn handleDetail(self: *App, k: Key) void {
             'g' => return self.jumpContext(.head),
             'G' => return self.jumpContext(.tail),
             'y' => return self.copy(&.{self.detail.center}, &.{self.detail.group}),
+            'u' => return self.toggleSource(),
             '?' => return self.openHelp(),
             else => return,
         },
@@ -343,6 +343,26 @@ fn scrollContext(self: *App, delta: i64) !void {
     self.detail.top = @intCast(std.math.clamp(top, 0, max));
 }
 
+/// Switches the context between the entry's unit and the whole boot, centred
+/// on the entry again.
+fn toggleSource(self: *App) void {
+    if (self.centerSource() == .all) {
+        self.status = "no unit to narrow to";
+        return;
+    }
+    self.detail.all = !self.detail.all;
+    self.centerContext();
+}
+
+fn centerSource(self: *const App) Journal.Source {
+    return Journal.Source.of(&self.model.entries[self.detail.center]);
+}
+
+fn centerContext(self: *App) void {
+    const focus = self.loadContext(.{ .cursor = self.model.entries[self.detail.center].cursor }) catch |err| return self.contextFailed(err);
+    self.detail.top = focus -| self.contextRows() / 3;
+}
+
 fn jumpContext(self: *App, pos: Journal.Position) void {
     _ = self.loadContext(pos) catch |err| return self.contextFailed(err);
     self.detail.top = if (pos == .tail) self.context.entries.len -| self.contextRows() else 0;
@@ -354,7 +374,8 @@ fn loadContext(self: *App, pos: Journal.Position) !usize {
     _ = self.context_arena.reset(.retain_capacity);
     self.context = .{};
     const a = self.context_arena.allocator();
-    const w = try self.journal.around(a, self.model.boot.id, pos, context_span);
+    const source: Journal.Source = if (self.detail.all) .all else self.centerSource();
+    const w = try self.journal.around(a, self.model.boot.id, source, pos, context_span);
     const cats = try a.alloc(ui.Category, w.entries.len);
     for (w.entries, cats) |*e, *cat| cat.* = Model.categorize(e, self.options.keep_noise);
     self.context = .{ .entries = w.entries, .cats = cats, .at_head = w.at_head, .at_tail = w.at_tail };
@@ -521,9 +542,8 @@ fn openDetail(self: *App) void {
     if (self.view == .summary or self.visible.items.len == 0) return;
     const i = self.visible.items[self.cursors.get(self.view).sel];
     self.detail = .{ .center = self.itemEntry(self.view, i), .group = self.itemGroup(self.view, i) };
-    const focus = self.loadContext(.{ .cursor = self.model.entries[self.detail.center].cursor }) catch |err| return self.contextFailed(err);
-    self.detail.top = focus -| self.contextRows() / 3;
     self.mode = .detail;
+    self.centerContext();
 }
 
 fn openPicker(self: *App) void {
@@ -810,7 +830,9 @@ fn drawDetail(self: *App) !void {
     l = (try rows.next()) orelse return;
     try l.text("  ");
     try l.fg(color.base01);
-    try l.text("context");
+    try l.text("context · ");
+    try l.fg(color.base0);
+    try l.text(if (self.detail.all) "all" else self.centerSource().label());
 
     // The window's length is fixed between reads, the terminal's isn't.
     const ctx = &self.context;
@@ -877,6 +899,13 @@ fn drawBoots(self: *App) !void {
     try rows.close();
 }
 
+const detail_hints_unit = detailHints("all units");
+const detail_hints_all = detailHints("unit only");
+
+fn detailHints(comptime u: []const u8) [5]Hint {
+    return .{ .{ .key = "esc", .tag = "back" }, .{ .key = "↑↓", .tag = "scroll" }, .{ .key = "u", .tag = u }, .{ .key = "y", .tag = "yank" }, .{ .key = "g/G", .tag = "start/end" } };
+}
+
 /// Every key, for `?`: a heading where `keys` is empty.
 const help_lines = [_]struct { keys: []const u8, does: []const u8 }{
     .{ .keys = "", .does = "Lists" },
@@ -886,7 +915,7 @@ const help_lines = [_]struct { keys: []const u8, does: []const u8 }{
     .{ .keys = "g G Home End", .does = "first / last" },
     .{ .keys = "↹ ⇧↹ ←→ h l", .does = "next / previous view" },
     .{ .keys = "1–4", .does = "Summary, Notable, Last 60s, All" },
-    .{ .keys = "⌅", .does = "details, with the lines around it" },
+    .{ .keys = "⌅", .does = "details, with its unit's lines around it" },
     .{ .keys = "/", .does = "search (⌅ keeps it, esc clears it, ^u erases)" },
     .{ .keys = "+", .does = "only what is new in this boot" },
     .{ .keys = "n", .does = "show the noise too" },
@@ -904,6 +933,7 @@ const help_lines = [_]struct { keys: []const u8, does: []const u8 }{
     .{ .keys = "↑↓ j k", .does = "scroll" },
     .{ .keys = "PgUp PgDn ^d ^u", .does = "page" },
     .{ .keys = "g G Home End", .does = "start / end of the boot" },
+    .{ .keys = "u", .does = "context: the entry's unit or the whole boot" },
     .{ .keys = "y", .does = "copy the entry" },
     .{ .keys = "esc q h ← ⌅ ⌫", .does = "back" },
     .{ .keys = "", .does = "" },
@@ -963,7 +993,7 @@ fn drawFooter(self: *App) !void {
         &.{ .{ .key = "y", .tag = "yank" }, .{ .key = "space", .tag = "toggle" }, .{ .key = "esc", .tag = "clear" } }
     else switch (self.mode) {
         .main => &main_hints,
-        .detail => &.{ .{ .key = "esc", .tag = "back" }, .{ .key = "↑↓", .tag = "scroll" }, .{ .key = "y", .tag = "yank" }, .{ .key = "g/G", .tag = "start/end" } },
+        .detail => if (self.detail.all) &detail_hints_all else &detail_hints_unit,
         .boots => &.{ .{ .key = "esc", .tag = "back" }, .{ .key = "↑↓", .tag = "move" }, .{ .key = "⌅", .tag = "open" }, .{ .key = "?", .tag = "keys" } },
         .help => &.{ .{ .key = "esc", .tag = "back" }, .{ .key = "↑↓", .tag = "scroll" } },
     };
