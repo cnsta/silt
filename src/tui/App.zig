@@ -21,7 +21,7 @@ const App = @This();
 
 pub const View = enum { summary, notable, last, all };
 
-const Mode = enum { main, detail, boots };
+const Mode = enum { main, detail, boots, help };
 
 const Cursor = struct { sel: usize = 0, top: usize = 0 };
 
@@ -34,9 +34,6 @@ const Context = struct {
 
 /// Entries read on each side of the one the context window is opened at.
 const context_span = 1000;
-
-/// Header, tab bar and footer.
-const chrome_rows = 3;
 
 const priority_names = [_][]const u8{ "emerg", "alert", "crit", "err", "warning", "notice", "info", "debug" };
 
@@ -68,6 +65,8 @@ detail: struct { center: usize = 0, top: usize = 0, group: ?dedup.Group = null }
 context: Context = .{},
 context_arena: std.heap.ArenaAllocator,
 picker: Cursor = .{},
+/// The key list (`?`): the mode it returns to and its scroll offset.
+help: struct { back: Mode = .main, top: usize = 0 } = .{},
 /// One-shot footer message, e.g. a failed boot load. Cleared by the next key or
 /// after `status_ms`.
 status: []const u8 = "",
@@ -196,6 +195,7 @@ fn handle(self: *App, k: Key) !bool {
         .main => return self.handleMain(k),
         .detail => self.handleDetail(k),
         .boots => try self.handleBoots(k),
+        .help => self.handleHelp(k),
     }
     return false;
 }
@@ -245,6 +245,7 @@ fn handleMain(self: *App, k: Key) !bool {
                 self.typing = true;
             },
             'b' => self.openPicker(),
+            '?' => self.openHelp(),
             '+' => {
                 if (self.model.compared == 0) {
                     self.status = "no earlier boots to compare with";
@@ -304,6 +305,7 @@ fn handleDetail(self: *App, k: Key) void {
             'g' => return self.jumpContext(.head),
             'G' => return self.jumpContext(.tail),
             'y' => return self.copy(&.{self.detail.center}, &.{self.detail.group}),
+            '?' => return self.openHelp(),
             else => return,
         },
         .left => {
@@ -372,6 +374,7 @@ fn handleBoots(self: *App, k: Key) !void {
             'k' => self.picker.sel -|= 1,
             'g' => self.picker.sel = 0,
             'G' => self.picker.sel = n - 1,
+            '?' => self.openHelp(),
             else => {},
         },
         .down => self.picker.sel = @min(self.picker.sel + 1, n - 1),
@@ -384,6 +387,36 @@ fn handleBoots(self: *App, k: Key) !void {
         },
         else => {},
     }
+}
+
+fn openHelp(self: *App) void {
+    self.help = .{ .back = self.mode };
+    self.mode = .help;
+}
+
+fn handleHelp(self: *App, k: Key) void {
+    const page = self.bodyEnd() -| 1;
+    switch (k) {
+        .esc, .left, .enter, .backspace => self.mode = self.help.back,
+        .char => |c| switch (c) {
+            'q', 'h', '?' => self.mode = self.help.back,
+            'j' => self.help.top += 1,
+            'k' => self.help.top -|= 1,
+            'g' => self.help.top = 0,
+            'G' => self.help.top = help_lines.len,
+            else => {},
+        },
+        .down => self.help.top += 1,
+        .up => self.help.top -|= 1,
+        .page_down, .ctrl_d => self.help.top += page,
+        .page_up, .ctrl_u => self.help.top -|= page,
+        .home => self.help.top = 0,
+        .end => self.help.top = help_lines.len,
+        else => {},
+    }
+    // drawHelp clamps it to the terminal; this keeps `k` from first undoing
+    // the overshoot.
+    self.help.top = @min(self.help.top, help_lines.len -| page);
 }
 
 fn setView(self: *App, view: View) !void {
@@ -531,8 +564,19 @@ fn showFooter(ctx: *anyopaque, line: []const u8) void {
 
 // Drawing.
 
+/// Two rows of keys, one in a very short terminal.
+fn footerRows(self: *const App) usize {
+    return if (self.size.rows >= 8) 2 else 1;
+}
+
+/// Where the footer starts.
+fn bodyEnd(self: *const App) usize {
+    return self.size.rows -| self.footerRows();
+}
+
+/// Below the header and the tab bar.
 fn listRows(self: *const App) usize {
-    return self.size.rows -| chrome_rows;
+    return self.bodyEnd() -| 2;
 }
 
 fn screenRows(self: *App, first: usize, end: usize) ui.Rows {
@@ -553,6 +597,7 @@ fn draw(self: *App) !void {
         .main => try self.drawMain(),
         .detail => try self.drawDetail(),
         .boots => try self.drawBoots(),
+        .help => try self.drawHelp(),
     }
     try self.drawFooter();
     try w.writeAll("\x1b[?2026l");
@@ -589,7 +634,7 @@ fn drawMain(self: *App) !void {
     try self.drawTabs();
     switch (self.view) {
         .summary => {
-            var rows = self.screenRows(2, self.size.rows -| 1);
+            var rows = self.screenRows(2, self.bodyEnd());
             try ui.summary(&rows, &self.model, self.store, true);
             while (try rows.next()) |_| {}
             try rows.close();
@@ -643,6 +688,16 @@ fn drawTabs(self: *App) !void {
         try l.fg(color.yellow);
         try l.print("filter: {s}", .{self.search.items});
     }
+    if (self.view != .summary and self.visible.items.len > 0) {
+        var buf: [32]u8 = undefined;
+        const pos = std.fmt.bufPrint(&buf, "{d}/{d} ", .{ self.cursors.get(self.view).sel + 1, self.visible.items.len }) catch unreachable;
+        // Only if the tabs leave room for it.
+        if (l.used + 1 + pos.len <= self.size.cols) {
+            try l.padTo(self.size.cols - pos.len);
+            try l.fg(color.base01);
+            try l.text(pos);
+        }
+    }
     try rows.close();
 }
 
@@ -654,7 +709,7 @@ fn drawList(self: *App) !void {
     if (cur.sel >= cur.top + avail) cur.top = cur.sel + 1 - avail;
     cur.top = @min(cur.top, len -| avail);
 
-    var rows = self.screenRows(2, self.size.rows -| 1);
+    var rows = self.screenRows(2, self.bodyEnd());
     if (len == 0) {
         _ = try rows.next();
         const l = (try rows.next()) orelse return;
@@ -689,7 +744,8 @@ fn drawList(self: *App) !void {
 }
 
 fn contextRows(self: *const App) usize {
-    return self.size.rows -| (chrome_rows + 4 + self.messageLines());
+    // The header, the message, its info line, a blank line and "context".
+    return self.bodyEnd() -| (5 + self.messageLines());
 }
 
 /// The detail view shows at most this much of a message.
@@ -710,7 +766,7 @@ fn drawDetail(self: *App) !void {
     const m = &self.model;
     const e = &m.entries[self.detail.center];
     const cat = m.cats[self.detail.center];
-    var rows = self.screenRows(1, self.size.rows -| 1);
+    var rows = self.screenRows(1, self.bodyEnd());
 
     // The full message, wrapped.
     var wrap = self.messageWrap();
@@ -770,7 +826,7 @@ fn drawDetail(self: *App) !void {
 }
 
 fn drawBoots(self: *App) !void {
-    var rows = self.screenRows(1, self.size.rows -| 1);
+    var rows = self.screenRows(1, self.bodyEnd());
     var l = (try rows.next()) orelse return;
     try l.text("  ");
     try l.fg(color.base1);
@@ -780,7 +836,7 @@ fn drawBoots(self: *App) !void {
     try l.fg(color.base01);
     try l.text("  newest first; unclean = no \"Journal stopped\" at the end");
 
-    const avail = self.size.rows -| (chrome_rows + 1);
+    const avail = self.bodyEnd() -| 2;
     const p = &self.picker;
     if (p.sel < p.top) p.top = p.sel;
     if (p.sel >= p.top + avail) p.top = p.sel + 1 - avail;
@@ -819,47 +875,157 @@ fn drawBoots(self: *App) !void {
     try rows.close();
 }
 
+/// Every key, for `?`: a heading where `keys` is empty.
+const help_lines = [_]struct { keys: []const u8, does: []const u8 }{
+    .{ .keys = "", .does = "Lists" },
+    .{ .keys = "↑↓ j k", .does = "move" },
+    .{ .keys = "PgUp PgDn", .does = "page" },
+    .{ .keys = "^d ^u", .does = "half a page" },
+    .{ .keys = "g G Home End", .does = "first / last" },
+    .{ .keys = "↹ ⇧↹ ←→ h l", .does = "next / previous view" },
+    .{ .keys = "1–4", .does = "Summary, Notable, Last 60s, All" },
+    .{ .keys = "⌅", .does = "details, with the lines around it" },
+    .{ .keys = "/", .does = "search (⌅ keeps it, esc clears it, ^u erases)" },
+    .{ .keys = "+", .does = "only what is new in this boot" },
+    .{ .keys = "n", .does = "show the noise too" },
+    .{ .keys = "b", .does = "open another boot" },
+    .{ .keys = "q ^c", .does = "quit" },
+    .{ .keys = "", .does = "" },
+    .{ .keys = "", .does = "Selection" },
+    .{ .keys = "x", .does = "select, extending down" },
+    .{ .keys = "⇧↑ ⇧↓", .does = "select a range" },
+    .{ .keys = "space", .does = "mark or unmark a line" },
+    .{ .keys = "y", .does = "copy the selection, or the line, to the clipboard" },
+    .{ .keys = "esc", .does = "clear the selection, then the search" },
+    .{ .keys = "", .does = "" },
+    .{ .keys = "", .does = "Details" },
+    .{ .keys = "↑↓ j k", .does = "scroll" },
+    .{ .keys = "PgUp PgDn ^d ^u", .does = "page" },
+    .{ .keys = "g G Home End", .does = "start / end of the boot" },
+    .{ .keys = "y", .does = "copy the entry" },
+    .{ .keys = "esc q h ← ⌅ ⌫", .does = "back" },
+    .{ .keys = "", .does = "" },
+    .{ .keys = "", .does = "Boots" },
+    .{ .keys = "↑↓ j k g G", .does = "move" },
+    .{ .keys = "⌅", .does = "open" },
+    .{ .keys = "esc q b h ←", .does = "back" },
+};
+
+fn drawHelp(self: *App) !void {
+    const end = self.bodyEnd();
+    const top = @min(self.help.top, help_lines.len -| (end -| 1));
+    var rows = self.screenRows(1, end);
+    for (help_lines[top..]) |h| {
+        const l = (try rows.next()) orelse break;
+        if (h.keys.len == 0) {
+            try l.text("  ");
+            try l.fg(color.base1);
+            try l.bold();
+            try l.text(h.does);
+            continue;
+        }
+        try l.text("    ");
+        try l.fg(color.yellow);
+        try l.text(h.keys);
+        try l.padTo(22);
+        try l.fg(color.base0);
+        try l.text(h.does);
+    }
+    while (try rows.next()) |_| {}
+    try rows.close();
+}
+
+/// A footer shortcut: `key` in reverse video, then what it does (yellow while
+/// `on`).
+const Hint = struct { key: []const u8, tag: []const u8, on: bool = false };
+
 fn drawFooter(self: *App) !void {
-    var rows = self.screenRows(self.size.rows -| 1, self.size.rows);
-    const l = (try rows.next()) orelse return;
-    try l.text(" ");
-    if (self.typing) {
-        try l.fg(color.yellow);
-        try l.text("/");
-        try l.fg(color.base1);
-        try l.text(self.search.items);
-        try l.fg(color.yellow);
-        try l.text("▏");
-        try l.fg(color.base01);
-        try l.text("   enter keep · esc clear");
-    } else if (self.status.len > 0) {
-        try l.fg(color.yellow);
-        try l.text(self.status);
-    } else if (self.mode == .main and self.selectionCount() > 0) {
-        try l.fg(color.blue);
-        try l.print("{d} selected", .{self.selectionCount()});
-        try l.fg(color.base01);
-        try l.text("   y yank · space toggle · esc clear");
+    const n_rows = self.footerRows();
+    var rows = self.screenRows(self.bodyEnd(), self.size.rows);
+    const n_selected = if (self.mode == .main) self.selectionCount() else 0;
+    const main_hints = [_]Hint{
+        .{ .key = "q", .tag = "quit" },
+        .{ .key = "↹", .tag = "views" },
+        .{ .key = "⌅", .tag = "details" },
+        .{ .key = "?", .tag = "keys" },
+        .{ .key = "/", .tag = "search" },
+        .{ .key = "n", .tag = "noise", .on = self.options.keep_noise },
+        .{ .key = "b", .tag = "boots" },
+        .{ .key = "+", .tag = "new only", .on = self.only_new },
+        .{ .key = "y", .tag = "yank" },
+        .{ .key = "x", .tag = "select" },
+    };
+    const hints: []const Hint = if (self.typing)
+        &.{ .{ .key = "⌅", .tag = "keep" }, .{ .key = "esc", .tag = "clear" } }
+    else if (self.status.len == 0 and n_selected > 0)
+        &.{ .{ .key = "y", .tag = "yank" }, .{ .key = "space", .tag = "toggle" }, .{ .key = "esc", .tag = "clear" } }
+    else switch (self.mode) {
+        .main => &main_hints,
+        .detail => &.{ .{ .key = "esc", .tag = "back" }, .{ .key = "↑↓", .tag = "scroll" }, .{ .key = "y", .tag = "yank" }, .{ .key = "g/G", .tag = "start/end" } },
+        .boots => &.{ .{ .key = "esc", .tag = "back" }, .{ .key = "↑↓", .tag = "move" }, .{ .key = "⌅", .tag = "open" }, .{ .key = "?", .tag = "keys" } },
+        .help => &.{ .{ .key = "esc", .tag = "back" }, .{ .key = "↑↓", .tag = "scroll" } },
+    };
+
+    // The search prompt, a message or the selection takes the top row.
+    if (self.typing or self.status.len > 0 or n_selected > 0) {
+        const l = (try rows.next()) orelse return;
+        try l.text(" ");
+        if (self.typing) {
+            try l.fg(color.yellow);
+            try l.text("/");
+            try l.fg(color.base1);
+            try l.text(self.search.items);
+            try l.fg(color.yellow);
+            try l.text("▏");
+        } else if (self.status.len > 0) {
+            try l.fg(color.yellow);
+            try l.text(self.status);
+        } else {
+            try l.fg(color.blue);
+            try l.print("{d} selected", .{n_selected});
+        }
+        try drawHints(&rows, n_rows - 1, self.size.cols, hints);
     } else {
-        try l.fg(color.base01);
-        switch (self.mode) {
-            .main => {
-                // Toggles that are on take the status color.
-                try l.text("tab views · j/k move · enter details · x/space select · y yank · / search · ");
-                try toggleHint(l, "+ new only", self.only_new);
-                try l.text(" · b boots · ");
-                try toggleHint(l, "n noise", self.options.keep_noise);
-                try l.text(" · q quit");
-            },
-            .detail => try l.text("j/k scroll · y yank · esc back"),
-            .boots => try l.text("j/k move · enter open · esc back"),
-        }
-        if (self.mode == .main and self.view != .summary and self.visible.items.len > 0) {
-            const pos = try std.fmt.allocPrint(self.gpa, "{d}/{d} ", .{ self.cursors.get(self.view).sel + 1, self.visible.items.len });
-            defer self.gpa.free(pos);
-            try l.padTo(self.size.cols -| pos.len);
-            try l.text(pos);
-        }
+        try drawHints(&rows, n_rows, self.size.cols, hints);
     }
     try rows.close();
+}
+
+fn drawHints(rows: *ui.Rows, n_rows: usize, cols: usize, hints: []const Hint) !void {
+    if (n_rows == 0) return;
+    const shown = @min(hints.len, (cols + 40) / 20 * n_rows);
+    if (shown == 0) return;
+    const width = cols / ((shown + n_rows - 1) / n_rows);
+    if (width == 0) return;
+    for (0..n_rows) |r| {
+        const l = (try rows.next()) orelse return;
+        var i = r;
+        while (i < shown) : (i += n_rows) {
+            const start = i / n_rows * width;
+            var cell = width;
+            // An uneven count leaves the last column half empty: the
+            // penultimate hint gets both rows' width. The last column also
+            // takes the slack.
+            if (n_rows == 2 and shown % 2 == 1 and i + 2 == shown) cell += width;
+            if (i + n_rows >= shown) cell += cols % width;
+            try l.padTo(start);
+            try drawHint(l, hints[i], start + cell);
+        }
+    }
+}
+
+fn drawHint(l: *ui.Line, h: Hint, end: usize) !void {
+    const full = l.width;
+    defer l.width = full;
+    // One blank column before the next hint's key.
+    l.width = if (end < full) end - 1 else full;
+    try l.bg(color.base1);
+    try l.fg(color.base03);
+    try l.text(h.key);
+    l.background = null;
+    try l.reset();
+    if (l.width -| l.used < 2) return;
+    try l.text(" ");
+    try l.fg(if (h.on) color.yellow else color.base0);
+    try l.text(h.tag);
 }
