@@ -68,7 +68,8 @@ detail: struct { center: usize = 0, top: usize = 0, group: ?dedup.Group = null }
 context: Context = .{},
 context_arena: std.heap.ArenaAllocator,
 picker: Cursor = .{},
-/// One-shot footer message, e.g. a failed boot load.
+/// One-shot footer message, e.g. a failed boot load. Cleared by the next key or
+/// after `status_ms`.
 status: []const u8 = "",
 status_buf: [64]u8 = undefined,
 size: Term.Size = .{ .rows = 24, .cols = 80 },
@@ -97,10 +98,14 @@ pub fn deinit(self: *App) void {
     self.model.deinit();
 }
 
+const status_ms = 3000;
+
 pub fn run(self: *App) !void {
     try self.refilter();
     var drawn: ?Term.Size = null;
     var buf: [64]u8 = undefined;
+    // When the current `status` appeared.
+    var status_since: ?i64 = null;
     while (true) {
         self.size = self.term.size();
         if (drawn == null or !std.meta.eql(drawn.?, self.size)) {
@@ -108,11 +113,19 @@ pub fn run(self: *App) !void {
             drawn = self.size;
         }
         const input = try self.term.read(&buf, 200);
-        if (input.len == 0) continue;
+        if (input.len == 0) {
+            if (status_since) |t| if (Progress.now() - t >= status_ms) {
+                self.status = "";
+                status_since = null;
+                drawn = null;
+            };
+            continue;
+        }
         var it: keys.Iterator = .{ .buf = input };
         while (it.next()) |k| {
             if (try self.handle(k)) return;
         }
+        status_since = if (self.status.len > 0) Progress.now() else null;
         drawn = null;
     }
 }
@@ -242,10 +255,9 @@ fn handleMain(self: *App, k: Key) !bool {
                 }
             },
             'n' => {
+                // The footer's `n noise` shows the state.
                 self.options.keep_noise = !self.options.keep_noise;
-                if (self.reload(Model.bootIndex(self.boots.len, self.model.offset).?)) {
-                    self.status = if (self.options.keep_noise) "noise shown" else "noise hidden";
-                } else {
+                if (!self.reload(Model.bootIndex(self.boots.len, self.model.offset).?)) {
                     self.options.keep_noise = !self.options.keep_noise;
                 }
             },
@@ -501,6 +513,12 @@ fn reload(self: *App, index: usize) bool {
     if (m.compared == 0) self.only_new = false;
     self.refilter() catch {};
     return true;
+}
+
+fn toggleHint(l: *ui.Line, hint: []const u8, on: bool) !void {
+    if (on) try l.fg(color.yellow);
+    try l.text(hint);
+    if (on) try l.fg(color.base01);
 }
 
 /// The loading spinner, over the footer until the next frame.
@@ -824,11 +842,18 @@ fn drawFooter(self: *App) !void {
         try l.text("   y yank · space toggle · esc clear");
     } else {
         try l.fg(color.base01);
-        try l.text(switch (self.mode) {
-            .main => "tab views · j/k move · enter details · x/space select · y yank · / search · + new only · b boots · n noise · q quit",
-            .detail => "j/k scroll · y yank · esc back",
-            .boots => "j/k move · enter open · esc back",
-        });
+        switch (self.mode) {
+            .main => {
+                // Toggles that are on take the status color.
+                try l.text("tab views · j/k move · enter details · x/space select · y yank · / search · ");
+                try toggleHint(l, "+ new only", self.only_new);
+                try l.text(" · b boots · ");
+                try toggleHint(l, "n noise", self.options.keep_noise);
+                try l.text(" · q quit");
+            },
+            .detail => try l.text("j/k scroll · y yank · esc back"),
+            .boots => try l.text("j/k move · enter open · esc back"),
+        }
         if (self.mode == .main and self.view != .summary and self.visible.items.len > 0) {
             const pos = try std.fmt.allocPrint(self.gpa, "{d}/{d} ", .{ self.cursors.get(self.view).sel + 1, self.visible.items.len });
             defer self.gpa.free(pos);

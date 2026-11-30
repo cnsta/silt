@@ -23,6 +23,7 @@ silt -b -3        # boot offsets are journalctl's
 silt -list        # every boot and whether it ended cleanly
 silt -plain       # text, for pipes and ssh (the default when stdout isn't a tty)
 silt -plain -new  # only what the boots before didn't have
+silt -h           # every option; -version prints the version
 ```
 
 Keys: `tab`/`1`–`4` views, `j`/`k` move, `enter` details with surrounding lines

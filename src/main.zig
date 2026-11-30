@@ -5,6 +5,8 @@ const process = std.process;
 const log = std.log;
 const Io = std.Io;
 
+const version = @import("build_options").version;
+
 const flags = @import("flags.zig");
 const Cache = @import("cache.zig");
 const Journal = @import("Journal.zig");
@@ -37,7 +39,8 @@ const usage =
     \\Shows how a boot ended and what notable happened in it, with repeats
     \\collapsed and routine noise hidden. Opens the previous boot by default.
     \\
-    \\  -h          Print this help message and exit.
+    \\  -h, -help   Print this help message and exit.
+    \\  -version    Print the version and exit.
     \\  -b <n>      Open boot n, like journalctl: 0 is this boot, -1 the previous
     \\              one (default), 1 the oldest.
     \\  -list       List the boots and how each ended, then exit.
@@ -70,6 +73,10 @@ pub fn main(init: process.Init) !void {
 
     const result = flags.parser(&.{
         .{ .name = "h", .kind = .boolean },
+        .{ .name = "help", .kind = .boolean },
+        .{ .name = "-help", .kind = .boolean }, // --help
+        .{ .name = "version", .kind = .boolean },
+        .{ .name = "-version", .kind = .boolean }, // --version
         .{ .name = "b", .kind = .arg },
         .{ .name = "list", .kind = .boolean },
         .{ .name = "plain", .kind = .boolean },
@@ -86,8 +93,13 @@ pub fn main(init: process.Init) !void {
     const w = &out.interface;
     const tty = Io.File.stdout().isTty(io) catch false;
 
-    if (result.flags.h) {
+    if (result.flags.h or result.flags.help or @field(result.flags, "-help")) {
         w.writeAll(usage) catch {};
+        w.flush() catch {};
+        return;
+    }
+    if (result.flags.version or @field(result.flags, "-version")) {
+        w.writeAll(version ++ "\n") catch {};
         w.flush() catch {};
         return;
     }

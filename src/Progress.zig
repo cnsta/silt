@@ -79,7 +79,8 @@ fn lines(w: *std.Io.Writer, n: u64) std.Io.Writer.Error!void {
     try w.print("{d}.{d}M lines", .{ n / 1_000_000, n / 100_000 % 10 });
 }
 
-fn now() i64 {
+/// Monotonic milliseconds.
+pub fn now() i64 {
     var ts: c.struct_timespec = undefined;
     _ = c.clock_gettime(c.CLOCK_MONOTONIC, &ts);
     return @as(i64, ts.tv_sec) * 1000 + @divTrunc(ts.tv_nsec, 1_000_000);
