@@ -4,7 +4,8 @@ const Writer = std.Io.Writer;
 
 const Entry = @import("Entry.zig");
 const Model = @import("Model.zig");
-pub const Category = @import("classify.zig").Category;
+const classify = @import("classify.zig");
+pub const Category = classify.Category;
 const dedup = @import("dedup.zig");
 const ending = @import("ending.zig");
 const pstore = @import("pstore.zig");
@@ -29,6 +30,9 @@ pub const color = struct {
     /// The "+" of a group that is new in this boot.
     pub const new = yellow;
 
+    /// Errors red, warnings yellow, as journalctl colors priorities; the
+    /// other categories take the remaining accents. A crash is red too:
+    /// systemd-coredump logs it at crit.
     pub fn of(cat: Category) u24 {
         return switch (cat) {
             .kernel => magenta,
@@ -43,10 +47,14 @@ pub const color = struct {
         };
     }
 
+    /// A boot's ending, like systemctl's unit dot: green while running
+    /// (active), plain once it ended cleanly (inactive), red otherwise (failed).
     pub fn end(kind: ending.Kind) u24 {
         return if (kind == .running) green else if (kind.clean()) base0 else red;
     }
 
+    /// journalctl's scheme (err and worse red, warning yellow, debug gray),
+    /// minus its bold.
     pub fn priority(p: u3) u24 {
         return switch (p) {
             0...3 => red,
@@ -224,7 +232,7 @@ pub const Wrap = struct {
     }
 };
 
-test "Line.text sanitises and counts columns" {
+test "Line.text sanitizes and counts columns" {
     var buf: [128]u8 = undefined;
     var w: Writer = .fixed(&buf);
     var l: Line = .{ .w = &w, .width = 10, .colored = false };
@@ -315,7 +323,7 @@ pub fn groupRow(l: *Line, m: *const Model, g: dedup.Group) Writer.Error!void {
     }
 }
 
-/// "  19:44:30 ● systemd           Stopping ...", colored by priority.
+/// "  19:44:30 ● systemd           Stopping ...", colored by (effective) priority.
 pub fn entryRow(l: *Line, e: *const Entry, cat: Category) Writer.Error!void {
     try indent(l);
     try l.fg(color.base01);
@@ -326,7 +334,7 @@ pub fn entryRow(l: *Line, e: *const Entry, cat: Category) Writer.Error!void {
     } else {
         try l.text("   ");
     }
-    try identAndMessage(l, e, color.priority(e.priority));
+    try identAndMessage(l, e, color.priority(classify.priority(e)));
 }
 
 fn identAndMessage(l: *Line, e: *const Entry, message_color: u24) Writer.Error!void {

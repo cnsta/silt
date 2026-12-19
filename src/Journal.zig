@@ -220,6 +220,7 @@ const Wanted = enum {
     _SYSTEMD_USER_UNIT,
     _SYSTEMD_UNIT,
     MESSAGE_ID,
+    CONTAINER_NAME,
 };
 
 pub const Cursor = enum { without_cursor, with_cursor };
@@ -247,6 +248,7 @@ pub fn entry(self: Journal, arena: Allocator, want: Cursor) Error!?Entry {
         if (p.len == 1 and p[0] >= '0' and p[0] <= '7') e.priority = @intCast(p[0] - '0');
     }
     e.kernel = mem.eql(u8, found.get(._TRANSPORT) orelse "", "kernel");
+    e.container = found.get(.CONTAINER_NAME) != null;
     e.ident = found.get(.SYSLOG_IDENTIFIER) orelse found.get(._COMM) orelse "";
     e.message = found.get(.MESSAGE) orelse "";
     if (found.get(.UNIT)) |u| {

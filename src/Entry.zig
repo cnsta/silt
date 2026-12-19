@@ -4,6 +4,9 @@ usec: u64,
 priority: u3 = 6,
 /// Logged by the kernel (`_TRANSPORT=kernel`).
 kernel: bool = false,
+/// Logged by a container (`CONTAINER_NAME`). Podman's journald driver logs
+/// all of a container's stderr at err, so the priority says little.
+container: bool = false,
 ident: []const u8 = "",
 message: []const u8 = "",
 /// The unit the message is about (`UNIT`), else the one that logged it.

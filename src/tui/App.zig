@@ -10,6 +10,7 @@ const Model = @import("../Model.zig");
 const Progress = @import("../Progress.zig");
 const dedup = @import("../dedup.zig");
 const pstore = @import("../pstore.zig");
+const classify = @import("../classify.zig");
 const ui = @import("../ui.zig");
 const Term = @import("Term.zig");
 const keys = @import("keys.zig");
@@ -58,6 +59,8 @@ only_new: bool = false,
 visible: std.ArrayList(u32) = .empty,
 marks: std.EnumArray(View, std.DynamicBitSetUnmanaged) = .initFill(.{}),
 anchor: ?usize = null,
+/// `center` indexes the model's entries, `top` the context window. The context
+/// shows only the center entry's unit (`Journal.Source.of`) unless `all`.
 detail: struct { center: usize = 0, top: usize = 0, group: ?dedup.Group = null, all: bool = false } = .{},
 /// The entries around the detail view's one, read from the journal on demand
 /// (the model holds only a fraction of the boot).
@@ -343,7 +346,7 @@ fn scrollContext(self: *App, delta: i64) !void {
     self.detail.top = @intCast(std.math.clamp(top, 0, max));
 }
 
-/// Switches the context between the entry's unit and the whole boot, centred
+/// Switches the context between the entry's unit and the whole boot, centered
 /// on the entry again.
 fn toggleSource(self: *App) void {
     if (self.centerSource() == .all) {
@@ -788,6 +791,7 @@ fn drawDetail(self: *App) !void {
     const m = &self.model;
     const e = &m.entries[self.detail.center];
     const cat = m.cats[self.detail.center];
+    const prio = classify.priority(e);
     var rows = self.screenRows(1, self.bodyEnd());
 
     // The full message, wrapped.
@@ -795,7 +799,7 @@ fn drawDetail(self: *App) !void {
     for (0..self.messageLines()) |_| {
         const l = (try rows.next()) orelse return;
         try l.text("  ");
-        try l.fg(color.priority(e.priority));
+        try l.fg(color.priority(prio));
         try l.bold();
         try l.text(wrap.next() orelse "");
     }
@@ -814,7 +818,8 @@ fn drawDetail(self: *App) !void {
         try l.print(" ({s})", .{e.unit});
     }
     try l.fg(color.base01);
-    try l.print(" · {s}", .{priority_names[e.priority]});
+    try l.print(" · {s}", .{priority_names[prio]});
+    if (prio != e.priority) try l.print(" (logged {s})", .{priority_names[e.priority]});
     if (cat != .none) {
         try l.text(" · ");
         try l.fg(color.of(cat));
@@ -1023,6 +1028,9 @@ fn drawFooter(self: *App) !void {
     try rows.close();
 }
 
+/// nano's shortcut grid (winio.c `bottombars`): `n_rows` rows filled column by
+/// column, as many columns as there is room for at about 20 cells each, the
+/// last hints dropped when even that is too narrow, descriptions cut to fit.
 fn drawHints(rows: *ui.Rows, n_rows: usize, cols: usize, hints: []const Hint) !void {
     if (n_rows == 0) return;
     const shown = @min(hints.len, (cols + 40) / 20 * n_rows);
